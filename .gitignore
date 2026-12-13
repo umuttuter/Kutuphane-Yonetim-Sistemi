@@ -1,0 +1,14 @@
+target/
+.idea/
+*.iml
+*.class
+
+.env
+.env.*
+!.env.example
+
+.DS_Store
+Thumbs.db
+
+*_yedek.sql
+*.log
