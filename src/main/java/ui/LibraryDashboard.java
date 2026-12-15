@@ -26,7 +26,7 @@ public class LibraryDashboard extends JFrame {
     private static final Color PURPLE = new Color(133, 91, 205);
     private static final Color RED = new Color(198, 62, 74);
 
-    private record BookRecord(int id, String isbn, String title, String author, String category) {
+    private record BookRecord(int id, String isbn, String title, String author, String category, String status) {
         @Override
         public String toString() {
             return "#" + id + " — " + title + " (" + author + ")";
@@ -467,12 +467,15 @@ public class LibraryDashboard extends JFrame {
         if (gateway.isStaff()) {
             actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
             actions.setOpaque(false);
+            JButton deleteBookBtn = dangerButton("🗑 Kitabı Sil");
+            deleteBookBtn.addActionListener(e -> showDeleteBookDialog());
             JButton editBookBtn = secondaryButton("✎ Kitabı Düzenle");
             editBookBtn.addActionListener(e -> showEditBookDialog());
             JButton addCopyBtn = secondaryButton("+ Kopya ekle");
             addCopyBtn.addActionListener(e -> showAddCopyDialog());
             JButton addBookBtn = primaryButton("+ Yeni kitap");
             addBookBtn.addActionListener(e -> showAddBookDialog());
+            actions.add(deleteBookBtn);
             actions.add(editBookBtn);
             actions.add(addCopyBtn);
             actions.add(addBookBtn);
@@ -490,7 +493,7 @@ public class LibraryDashboard extends JFrame {
         return buildModulePage(
                 "Kitap Kataloğu",
                 gateway.isStaff()
-                        ? "Kitapları arayın; satır seçip düzenleyin, yeni kitap veya fiziksel kopya ekleyin."
+                        ? "Kitapları arayın; satır seçip düzenleyin, silin, yeni kitap veya fiziksel kopya ekleyin."
                         : "Kütüphanedeki kitapları ve müsait kopya durumlarını inceleyin.",
                 actions,
                 bookTable);
@@ -680,6 +683,21 @@ public class LibraryDashboard extends JFrame {
         }
     }
 
+    private List<BookRecord> loadBookRecords() throws Exception {
+        List<Object[]> rawBooks = gateway.getAllBooks();
+        List<BookRecord> records = new ArrayList<>();
+        for (Object[] row : rawBooks) {
+            int id = Integer.parseInt(row[0].toString());
+            String isbn = row[1] == null ? "" : row[1].toString();
+            String title = row[2] == null ? "" : row[2].toString();
+            String author = row[3] == null ? "" : row[3].toString();
+            String category = (row[4] == null || "-".equals(row[4].toString())) ? "" : row[4].toString();
+            String status = row[5] == null ? "-" : row[5].toString();
+            records.add(new BookRecord(id, isbn, title, author, category, status));
+        }
+        return records;
+    }
+
     private void showAddBookDialog() {
         JTextField code = new JTextField();
         JTextField title = new JTextField();
@@ -704,27 +722,17 @@ public class LibraryDashboard extends JFrame {
     }
 
     private void showEditBookDialog() {
-        List<Object[]> rawBooks;
+        List<BookRecord> records;
         try {
-            rawBooks = gateway.getAllBooks();
+            records = loadBookRecords();
         } catch (Exception ex) {
             showError("Kitap listesi yüklenemedi: " + ex.getMessage());
             return;
         }
 
-        if (rawBooks.isEmpty()) {
+        if (records.isEmpty()) {
             showWarning("Katalogda düzenlenecek kayıtlı kitap bulunmuyor.");
             return;
-        }
-
-        List<BookRecord> records = new ArrayList<>();
-        for (Object[] row : rawBooks) {
-            int id = Integer.parseInt(row[0].toString());
-            String isbn = row[1] == null ? "" : row[1].toString();
-            String title = row[2] == null ? "" : row[2].toString();
-            String author = row[3] == null ? "" : row[3].toString();
-            String category = (row[4] == null || "-".equals(row[4].toString())) ? "" : row[4].toString();
-            records.add(new BookRecord(id, isbn, title, author, category));
         }
 
         int preselectedId = -1;
@@ -826,6 +834,125 @@ public class LibraryDashboard extends JFrame {
                 showInfo("Kitap bilgileri güncellendi (#" + selected.id() + " — " + titleField.getText().trim() + ").");
             } catch (Exception ex) {
                 showError("Güncelleme başarısız: " + ex.getMessage());
+            }
+        }
+    }
+
+    private void showDeleteBookDialog() {
+        List<BookRecord> records;
+        try {
+            records = loadBookRecords();
+        } catch (Exception ex) {
+            showError("Kitap listesi yüklenemedi: " + ex.getMessage());
+            return;
+        }
+
+        if (records.isEmpty()) {
+            showWarning("Katalogda silinecek kayıtlı kitap bulunmuyor.");
+            return;
+        }
+
+        int preselectedId = -1;
+        int selectedRow = bookTable.getSelectedRow();
+        if (selectedRow >= 0) {
+            try {
+                preselectedId = Integer.parseInt(bookModel.getValueAt(selectedRow, 0).toString());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        JPanel root = new JPanel();
+        root.setLayout(new BoxLayout(root, BoxLayout.Y_AXIS));
+        root.setPreferredSize(new Dimension(480, 275));
+
+        JPanel banner = new JPanel(new BorderLayout());
+        banner.setBackground(new Color(253, 237, 239));
+        banner.setBorder(new EmptyBorder(10, 12, 10, 12));
+        banner.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel bannerText = new JLabel("<html><b>🗑 Kitap Kaydını Sil</b><br><span style='color:#7D343C'>Bu işlem geri alınamaz. Ödünçte kopyası veya aktif rezervasyonu olan kitaplar silinemez.</span></html>");
+        bannerText.setFont(new Font("Dialog", Font.PLAIN, 12));
+        bannerText.setForeground(new Color(148, 36, 48));
+        banner.add(bannerText, BorderLayout.CENTER);
+        root.add(banner);
+        root.add(Box.createVerticalStrut(12));
+
+        JLabel selectLbl = new JLabel("Silinecek Kitap:");
+        selectLbl.setFont(new Font("Dialog", Font.BOLD, 12));
+        selectLbl.setForeground(TEXT);
+        selectLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        root.add(selectLbl);
+        root.add(Box.createVerticalStrut(5));
+
+        JComboBox<BookRecord> bookCombo = new JComboBox<>(records.toArray(new BookRecord[0]));
+        bookCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+        bookCombo.setFont(new Font("Dialog", Font.PLAIN, 12));
+        bookCombo.setAlignmentX(Component.LEFT_ALIGNMENT);
+        if (preselectedId != -1) {
+            for (BookRecord rec : records) {
+                if (rec.id() == preselectedId) {
+                    bookCombo.setSelectedItem(rec);
+                    break;
+                }
+            }
+        }
+        root.add(bookCombo);
+        root.add(Box.createVerticalStrut(14));
+
+        JPanel summaryCard = new JPanel();
+        summaryCard.setLayout(new BoxLayout(summaryCard, BoxLayout.Y_AXIS));
+        summaryCard.setBackground(new Color(248, 250, 253));
+        summaryCard.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(216, 224, 238)),
+                new EmptyBorder(10, 12, 10, 12)));
+        summaryCard.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel summaryHeader = new JLabel("Silinecek Kayıt Özeti");
+        summaryHeader.setFont(new Font("Dialog", Font.BOLD, 11));
+        summaryHeader.setForeground(RED);
+        JLabel line1Label = new JLabel();
+        line1Label.setFont(new Font("Dialog", Font.PLAIN, 11));
+        line1Label.setForeground(TEXT);
+        JLabel line2Label = new JLabel();
+        line2Label.setFont(new Font("Dialog", Font.PLAIN, 11));
+        line2Label.setForeground(TEXT);
+
+        summaryCard.add(summaryHeader);
+        summaryCard.add(Box.createVerticalStrut(4));
+        summaryCard.add(line1Label);
+        summaryCard.add(Box.createVerticalStrut(2));
+        summaryCard.add(line2Label);
+        root.add(summaryCard);
+
+        Runnable updateSummary = () -> {
+            BookRecord selected = (BookRecord) bookCombo.getSelectedItem();
+            if (selected == null) return;
+            String catText = selected.category().isBlank() ? "-" : selected.category();
+            line1Label.setText("Kitap ID: #" + selected.id() + "  |  ISBN: " + selected.isbn() + "  |  Kategori: " + catText);
+            line2Label.setText("Yazar: " + selected.author() + "  |  Durum: " + selected.status());
+        };
+        updateSummary.run();
+        bookCombo.addActionListener(e -> updateSummary.run());
+
+        Object[] options = {"🗑 Kitabı Kalıcı Olarak Sil", "Vazgeç"};
+        int choice = JOptionPane.showOptionDialog(
+                this,
+                root,
+                "Kitap Silme Onayı",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.WARNING_MESSAGE,
+                null,
+                options,
+                options[1]);
+
+        if (choice == 0) {
+            BookRecord selected = (BookRecord) bookCombo.getSelectedItem();
+            if (selected == null) return;
+            try {
+                gateway.deleteBook(selected.id());
+                refreshAllData();
+                showInfo("Kitap ve raftaki kopyaları katalogdan silindi:\n#" + selected.id() + " — " + selected.title());
+            } catch (Exception ex) {
+                showError("Silme işlemi engellendi:\n" + ex.getMessage());
             }
         }
     }

@@ -225,6 +225,31 @@ public class JdbcLibraryGateway implements LibraryGateway {
     }
 
     @Override
+    public void deleteBook(int bookId) throws Exception {
+        requireStaff();
+        try {
+            Main.tx(c -> {
+                Main.check(Main.num(c, "SELECT COUNT(*) FROM books WHERE id = ?", bookId) > 0,
+                        "Silinecek kitap bulunamadı.");
+                Main.check(Main.num(c,
+                                "SELECT COUNT(*) FROM loans l JOIN copies k ON k.id = l.copy_id WHERE k.book_id = ? AND l.returned IS NULL",
+                                bookId) == 0,
+                        "Bu kitaba ait şu an ödünçte olan kopya bulunduğu için silinemez. Önce iade işlemini tamamlayın.");
+                Main.check(Main.num(c,
+                                "SELECT COUNT(*) FROM reservations WHERE book_id = ? AND status IN ('WAITING', 'READY')",
+                                bookId) == 0,
+                        "Bu kitap için bekleyen veya hazır durumda aktif rezervasyon bulunduğu için silinemez. Önce rezervasyonları iptal edin.");
+
+                Main.exec(c, "DELETE FROM reservations WHERE book_id = ? AND status IN ('DONE', 'CANCELLED')", bookId);
+                Main.exec(c, "DELETE FROM copies WHERE book_id = ?", bookId);
+                Main.exec(c, "DELETE FROM books WHERE id = ?", bookId);
+            });
+        } catch (SQLIntegrityConstraintViolationException fk) {
+            throw new IllegalStateException("Bu kitaba ait geçmiş ödünç/iade kayıtları bulunduğu için veritabanı bütünlüğü gereği silinemez.");
+        }
+    }
+
+    @Override
     public void addCopy(int bookId, String shelf) throws Exception {
         requireStaff();
         String targetShelf = (shelf == null || shelf.isBlank()) ? "Genel Raf" : shelf.trim();

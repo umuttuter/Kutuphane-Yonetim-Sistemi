@@ -26,6 +26,7 @@ public interface LibraryGateway {
     List<SelectOption> getBookOptions() throws Exception;
     void addBook(String isbn, String title, String author, String category) throws Exception;
     void updateBook(int bookId, String isbn, String title, String author, String category) throws Exception;
+    void deleteBook(int bookId) throws Exception;
     void addCopy(int bookId, String shelf) throws Exception;
 
     // Üyeler ve Yetkilendirme
