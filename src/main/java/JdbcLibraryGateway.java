@@ -79,7 +79,8 @@ public class JdbcLibraryGateway implements LibraryGateway {
                        COALESCE(SUM(CASE WHEN c.status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS available_copies,
                        COALESCE(SUM(CASE WHEN c.status = 'LOANED' THEN 1 ELSE 0 END), 0) AS loaned_copies,
                        COALESCE(SUM(CASE WHEN c.status = 'RESERVED' THEN 1 ELSE 0 END), 0) AS reserved_copies,
-                       GROUP_CONCAT(CASE WHEN c.status = 'AVAILABLE' THEN c.id END ORDER BY c.id SEPARATOR ', ') AS avail_ids
+                       GROUP_CONCAT(CASE WHEN c.status = 'AVAILABLE' THEN c.id END ORDER BY c.id SEPARATOR ', ') AS avail_ids,
+                       (SELECT COUNT(*) FROM reservations r WHERE r.book_id = b.id AND r.status = 'WAITING') AS waiting_count
                 FROM books b
                 LEFT JOIN copies c ON c.book_id = b.id
                 GROUP BY b.id, b.isbn, b.title, b.author, b.category
@@ -104,7 +105,8 @@ public class JdbcLibraryGateway implements LibraryGateway {
                        COALESCE(SUM(CASE WHEN c.status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS available_copies,
                        COALESCE(SUM(CASE WHEN c.status = 'LOANED' THEN 1 ELSE 0 END), 0) AS loaned_copies,
                        COALESCE(SUM(CASE WHEN c.status = 'RESERVED' THEN 1 ELSE 0 END), 0) AS reserved_copies,
-                       GROUP_CONCAT(CASE WHEN c.status = 'AVAILABLE' THEN c.id END ORDER BY c.id SEPARATOR ', ') AS avail_ids
+                       GROUP_CONCAT(CASE WHEN c.status = 'AVAILABLE' THEN c.id END ORDER BY c.id SEPARATOR ', ') AS avail_ids,
+                       (SELECT COUNT(*) FROM reservations r WHERE r.book_id = b.id AND r.status = 'WAITING') AS waiting_count
                 FROM books b
                 LEFT JOIN copies c ON c.book_id = b.id
                 WHERE b.isbn LIKE ? OR b.title LIKE ? OR b.author LIKE ? OR b.category LIKE ?
@@ -132,7 +134,8 @@ public class JdbcLibraryGateway implements LibraryGateway {
                        b.title,
                        b.author,
                        COUNT(c.id) AS total_copies,
-                       COALESCE(SUM(CASE WHEN c.status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS available_copies
+                       COALESCE(SUM(CASE WHEN c.status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS available_copies,
+                       (SELECT COUNT(*) FROM reservations r WHERE r.book_id = b.id AND r.status = 'WAITING') AS waiting_count
                 FROM books b
                 LEFT JOIN copies c ON c.book_id = b.id
                 GROUP BY b.id, b.isbn, b.title, b.author
@@ -149,12 +152,14 @@ public class JdbcLibraryGateway implements LibraryGateway {
                 String author = rs.getString("author");
                 int total = rs.getInt("total_copies");
                 int available = rs.getInt("available_copies");
+                int waiting = rs.getInt("waiting_count");
 
+                String queueNote = waiting > 0 ? " | Bekleyen sıra: " + waiting : "";
                 String statusNote = available > 0
-                        ? "Müsait: " + available + "/" + total
-                        : "Müsait kopya yok (Sıraya girilir)";
+                        ? "Müsait: " + available + "/" + total + queueNote
+                        : "Müsait kopya yok — Onay bekler" + queueNote;
                 String label = "#" + id + " — " + title + " (" + author + ") [" + statusNote + "]";
-                String detail = "Kitap ID: #" + id + "  |  ISBN: " + isbn + "  |  Kopya Durumu: " + available + "/" + total;
+                String detail = "Kitap ID: #" + id + "  |  ISBN: " + isbn + "  |  Müsait: " + available + "/" + total + "  |  Bekleyen Talep: " + waiting;
                 options.add(new SelectOption(id, label, detail));
             }
         }
@@ -548,11 +553,20 @@ public class JdbcLibraryGateway implements LibraryGateway {
                          b.title,
                          b.id AS book_id,
                          r.copy_id,
-                         r.status
+                         r.status,
+                         CASE WHEN r.status = 'WAITING'
+                              THEN (SELECT COUNT(*)
+                                    FROM reservations r2
+                                    WHERE r2.book_id = r.book_id
+                                      AND r2.status = 'WAITING'
+                                      AND r2.id <= r.id)
+                              ELSE 0
+                         END AS queue_pos
                   FROM reservations r
                   JOIN users u ON u.id = r.user_id
                   JOIN books b ON b.id = r.book_id
-                  ORDER BY CASE r.status WHEN 'WAITING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END, r.id DESC
+                  ORDER BY CASE r.status WHEN 'WAITING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END,
+                           CASE WHEN r.status = 'WAITING' THEN r.id ELSE -r.id END ASC
                   """
                 : """
                   SELECT r.id,
@@ -561,7 +575,15 @@ public class JdbcLibraryGateway implements LibraryGateway {
                          b.title,
                          b.id AS book_id,
                          r.copy_id,
-                         r.status
+                         r.status,
+                         CASE WHEN r.status = 'WAITING'
+                              THEN (SELECT COUNT(*)
+                                    FROM reservations r2
+                                    WHERE r2.book_id = r.book_id
+                                      AND r2.status = 'WAITING'
+                                      AND r2.id <= r.id)
+                              ELSE 0
+                         END AS queue_pos
                   FROM reservations r
                   JOIN users u ON u.id = r.user_id
                   JOIN books b ON b.id = r.book_id
@@ -579,7 +601,8 @@ public class JdbcLibraryGateway implements LibraryGateway {
                     int copyId = rs.getInt("copy_id");
                     String copyText = rs.wasNull() ? "-" : "Kopya #" + copyId;
                     String rawStatus = rs.getString("status");
-                    String statusTr = translateReservationStatus(rawStatus);
+                    int queuePos = rs.getInt("queue_pos");
+                    String statusTr = translateReservationStatus(rawStatus, queuePos);
 
                     if (staff) {
                         String actionCode = switch (rawStatus) {
@@ -621,7 +644,15 @@ public class JdbcLibraryGateway implements LibraryGateway {
                          b.title,
                          b.id AS book_id,
                          r.copy_id,
-                         r.status
+                         r.status,
+                         CASE WHEN r.status = 'WAITING'
+                              THEN (SELECT COUNT(*)
+                                    FROM reservations r2
+                                    WHERE r2.book_id = r.book_id
+                                      AND r2.status = 'WAITING'
+                                      AND r2.id <= r.id)
+                              ELSE 0
+                         END AS queue_pos
                   FROM reservations r
                   JOIN users u ON u.id = r.user_id
                   JOIN books b ON b.id = r.book_id
@@ -635,7 +666,15 @@ public class JdbcLibraryGateway implements LibraryGateway {
                          b.title,
                          b.id AS book_id,
                          r.copy_id,
-                         r.status
+                         r.status,
+                         CASE WHEN r.status = 'WAITING'
+                              THEN (SELECT COUNT(*)
+                                    FROM reservations r2
+                                    WHERE r2.book_id = r.book_id
+                                      AND r2.status = 'WAITING'
+                                      AND r2.id <= r.id)
+                              ELSE 0
+                         END AS queue_pos
                   FROM reservations r
                   JOIN users u ON u.id = r.user_id
                   JOIN books b ON b.id = r.book_id
@@ -657,7 +696,7 @@ public class JdbcLibraryGateway implements LibraryGateway {
                     int bookId = rs.getInt("book_id");
                     int copyId = rs.getInt("copy_id");
                     String copyText = rs.wasNull() ? "Henüz atanmadı" : "Kopya #" + copyId;
-                    String statusTr = translateReservationStatus(rs.getString("status"));
+                    String statusTr = translateReservationStatus(rs.getString("status"), rs.getInt("queue_pos"));
 
                     String label = staff
                             ? "#" + resId + " — " + title + " | " + memberName + " [" + statusTr + "]"
@@ -706,16 +745,20 @@ public class JdbcLibraryGateway implements LibraryGateway {
     @Override
     public void createReservation(int memberId, int bookId) throws Exception {
         int targetUserId = isStaff() ? memberId : getCurrentUserId();
-        Main.tx(c -> {
-            Main.check(Main.num(c, "SELECT COUNT(*) FROM users WHERE id = ? AND active = TRUE", targetUserId) > 0,
-                    "Geçerli ve aktif bir üye hesabı bulunamadı.");
-            Main.check(Main.num(c, "SELECT COUNT(*) FROM books WHERE id = ?", bookId) > 0,
-                    "Seçilen kitap bulunamadı.");
-            Main.check(Main.num(c,
-                    "SELECT COUNT(*) FROM reservations WHERE user_id = ? AND book_id = ? AND status IN ('WAITING','READY')",
-                    targetUserId, bookId) == 0, "Bu kitap için zaten aktif bir rezervasyon bulunuyor.");
-            Main.exec(c, "INSERT INTO reservations (user_id, book_id) VALUES (?, ?)", targetUserId, bookId);
-        });
+        try {
+            Main.tx(c -> {
+                Main.check(Main.num(c, "SELECT COUNT(*) FROM users WHERE id = ? AND active = TRUE", targetUserId) > 0,
+                        "Geçerli ve aktif bir üye hesabı bulunamadı.");
+                Main.check(Main.num(c, "SELECT COUNT(*) FROM books WHERE id = ?", bookId) > 0,
+                        "Seçilen kitap bulunamadı.");
+                Main.check(Main.num(c,
+                        "SELECT COUNT(*) FROM reservations WHERE user_id = ? AND book_id = ? AND status IN ('WAITING','READY')",
+                        targetUserId, bookId) == 0, "Bu üyenin bu kitap için zaten aktif bir rezervasyonu bulunuyor.");
+                Main.exec(c, "INSERT INTO reservations (user_id, book_id, status) VALUES (?, ?, 'WAITING')", targetUserId, bookId);
+            });
+        } catch (SQLIntegrityConstraintViolationException dup) {
+            throw new IllegalStateException("Veritabanı kısıtlaması nedeniyle aynı kitaba ikinci talep eklenemedi. Lütfen 1. adımdaki SQL sorgusunu çalıştırın.");
+        }
     }
 
     @Override
@@ -730,7 +773,7 @@ public class JdbcLibraryGateway implements LibraryGateway {
             Main.check(resBookId == copyBookId, "Seçilen kopya rezervasyon yapılan kitaba ait değil.");
 
             String copyStatus = (String) Main.val(c, "SELECT status FROM copies WHERE id = ?", copyId);
-            Main.check("AVAILABLE".equals(copyStatus), "Seçilen kopya artık müsait durumda değil.");
+            Main.check("AVAILABLE".equals(copyStatus), "Seçilen kopya artık müsait durumda değil. Müsait kopya olmadan talep onaylanamaz.");
 
             int userId = Main.num(c, "SELECT user_id FROM reservations WHERE id = ?", reservationId);
             String bookTitle = (String) Main.val(c, "SELECT title FROM books WHERE id = ?", resBookId);
@@ -816,9 +859,9 @@ public class JdbcLibraryGateway implements LibraryGateway {
         return list;
     }
 
-    private String translateReservationStatus(String status) {
+    private String translateReservationStatus(String status, int queuePos) {
         return switch (status) {
-            case "WAITING" -> "Bekliyor";
+            case "WAITING" -> queuePos > 0 ? "Bekliyor (Sıra: " + queuePos + ")" : "Bekliyor";
             case "READY" -> "Hazır (Kopya Ayrıldı)";
             case "DONE" -> "Tamamlandı";
             default -> "İptal Edildi";
@@ -832,6 +875,7 @@ public class JdbcLibraryGateway implements LibraryGateway {
             int available = rs.getInt("available_copies");
             int loaned = rs.getInt("loaned_copies");
             int reserved = rs.getInt("reserved_copies");
+            int waiting = rs.getInt("waiting_count");
             String availIds = rs.getString("avail_ids");
 
             String statusText;
@@ -845,6 +889,10 @@ public class JdbcLibraryGateway implements LibraryGateway {
                 statusText = "Ödünçte (0/" + total + ")";
             } else {
                 statusText = "Kullanım Dışı";
+            }
+
+            if (waiting > 0) {
+                statusText += " [Bekleyen: " + waiting + "]";
             }
 
             list.add(new Object[]{
