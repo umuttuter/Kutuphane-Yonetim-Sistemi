@@ -1,24 +1,30 @@
 import javax.swing.*;
-import javax.swing.table.*;
+import javax.swing.border.Border;
+import javax.swing.border.EmptyBorder;
 import java.awt.*;
-import java.sql.*;
-import java.util.*;
-import java.math.BigDecimal;
-import java.security.*;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.util.Base64;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+import ui.LibraryDashboard;
 
 public class Main {
 
-
-
-
-
-
-
-
-
-
+    private static final Color BG = new Color(245, 247, 251);
+    private static final Color NAV = new Color(22, 33, 55);
+    private static final Color NAV_CARD = new Color(31, 46, 73);
+    private static final Color TEXT = new Color(35, 45, 65);
+    private static final Color MUTED = new Color(112, 124, 145);
+    private static final Color BLUE = new Color(57, 104, 210);
+    private static final Color BLUE_DARK = new Color(43, 86, 184);
+    private static final Color BORDER_DEFAULT = new Color(216, 224, 238);
 
     static CopyState state(String s) {
         return switch (s) {
@@ -28,10 +34,6 @@ public class Main {
             default -> new Unavailable(s);
         };
     }
-
-
-
-
 
     static final Events events = new Events();
 
@@ -85,7 +87,10 @@ public class Main {
     }
 
     static String hash(String p, String salt) throws Exception {
-        return salt + ":" + Base64.getEncoder().encodeToString(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec(p.toCharArray(), Base64.getDecoder().decode(salt), 120000, 256)).getEncoded());
+        return salt + ":" + Base64.getEncoder().encodeToString(
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                        .generateSecret(new PBEKeySpec(p.toCharArray(), Base64.getDecoder().decode(salt), 120000, 256))
+                        .getEncoded());
     }
 
     static String hash(String p) throws Exception {
@@ -94,213 +99,377 @@ public class Main {
         return hash(p, Base64.getEncoder().encodeToString(b));
     }
 
-
-
     static User user;
     static JFrame frame;
-    static JPanel buttons;
-    static JTable table = new JTable();
-    static String query;
-    static Object[] params;
-
-    static void show(String s, Object... a) throws Exception {
-        query = s;
-        params = a;
-        try (var c = DB.INSTANCE.open(); var p = ps(c, s, a); var r = p.executeQuery()) {
-            var m = new DefaultTableModel() {
-                public boolean isCellEditable(int r, int c) {
-                    return false;
-                }
-            };
-            for (int i = 1; i <= r.getMetaData().getColumnCount(); i++) m.addColumn(r.getMetaData().getColumnLabel(i));
-            while (r.next()) {
-                Object[] row = new Object[m.getColumnCount()];
-                for (int i = 0; i < row.length; i++) row[i] = r.getObject(i + 1);
-                m.addRow(row);
-            }
-            table.setModel(m);
-        }
-    }
-
-    interface Action {
-        void run() throws Exception;
-    }
-
-    static void button(String n, Action a) {
-        JButton b = new JButton(n);
-        buttons.add(b);
-        b.addActionListener(e -> {
-            try {
-                a.run();
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(frame, ex.getMessage(), "İşlem", JOptionPane.ERROR_MESSAGE);
-            }
-        });
-    }
-
-    static String[] ask(String... labels) {
-        JPanel p = new JPanel(new GridLayout(0, 2, 5, 5));
-        JTextField[] f = new JTextField[labels.length];
-        for (int i = 0; i < labels.length; i++) {
-            p.add(new JLabel(labels[i]));
-            f[i] = labels[i].equals("Şifre") ? new JPasswordField() : new JTextField();
-            p.add(f[i]);
-        }
-        check(JOptionPane.showConfirmDialog(frame, p, "Bilgiler", JOptionPane.OK_CANCEL_OPTION) == 0, "İşlem iptal edildi");
-        String[] a = new String[f.length];
-        for (int i = 0; i < a.length; i++) {
-            a[i] = f[i].getText().trim();
-            check(!a[i].isEmpty(), "Boş alan: " + labels[i]);
-        }
-        return a;
-    }
-
-    static int id(String label) {
-        return Integer.parseInt(ask(label)[0]);
-    }
-
-    static void change(String s, Object... a) throws Exception {
-        tx(c -> exec(c, s, a));
-        JOptionPane.showMessageDialog(frame, "Kaydedildi");
-        if (query != null) show(query, params);
-    }
-
-    static void catalog() throws Exception {
-        String k = "%" + ask("Arama (tümü için %)")[0] + "%";
-        show("SELECT b.*,COUNT(c.id) toplam,SUM(CASE WHEN c.status='LOANED' THEN 1 ELSE 0 END) oduncte,SUM(CASE WHEN c.status='AVAILABLE' THEN 1 ELSE 0 END) uygun,GROUP_CONCAT(DISTINCT c.shelf) raf FROM books b LEFT JOIN copies c ON c.book_id=b.id WHERE b.title LIKE ? OR b.author LIKE ? OR b.isbn LIKE ? OR b.category LIKE ? GROUP BY b.id", k, k, k, k);
-    }
-
-    static String loanQuery = "SELECT l.*,b.title,CASE WHEN returned IS NULL THEN GREATEST(DATEDIFF(CURRENT_DATE,due),0)*daily_rate ELSE fine END guncel_ceza FROM loans l JOIN copies c ON c.id=l.copy_id JOIN books b ON b.id=c.book_id";
-
-    static void dashboard() {
-        frame.getContentPane().removeAll();
-        buttons = new JPanel(new GridLayout(0, 3, 5, 5));
-        frame.add(buttons, BorderLayout.NORTH);
-        frame.add(new JScrollPane(table));
-        button("Kitap ara", Main::catalog);
-        button("Profil", () -> show("SELECT id,username,name,email,phone FROM users WHERE id=?", user.id));
-        button("İletişim güncelle", () -> {
-            var a = ask("E-posta", "Telefon");
-            change("UPDATE users SET email=?,phone=? WHERE id=?", a[0], a[1], user.id);
-        });
-        button("Bildirimler", () -> show("SELECT * FROM notifications WHERE user_id=?", user.id));
-        if (user.staff()) {
-            button("Üye ara", () -> {
-                String k = "%" + ask("Ad, kullanıcı adı, e-posta veya ID")[0] + "%";
-                show("SELECT id,username,name,email,phone,active FROM users WHERE role='MEMBER' AND (name LIKE ? OR username LIKE ? OR email LIKE ? OR CAST(id AS CHAR) LIKE ?)", k, k, k, k);
-            });
-            button("Üye ekle", () -> {
-                var a = ask("Kullanıcı adı", "Ad soyad", "E-posta", "Telefon", "Şifre");
-                change("INSERT INTO users(username,name,email,phone,password,role) VALUES(?,?,?,?,?,'MEMBER')", a[0], a[1], a[2], a[3], hash(a[4]));
-            });
-            button("Üye aktif/pasif", () -> {
-                var a = ask("Üye ID", "Aktif (1/0)");
-                check(a[1].matches("[01]"), "1 veya 0");
-                change("UPDATE users SET active=? WHERE id=? AND role='MEMBER'", Integer.parseInt(a[1]), Integer.parseInt(a[0]));
-            });
-            button("Üye ödünç geçmişi", () -> show(loanQuery + " WHERE l.user_id=?", id("Üye ID")));
-            button("Kitap ekle", () -> {
-                var a = ask("Başlık", "Yazar", "ISBN", "Kategori", "Yayınevi", "Yıl", "Açıklama");
-                change("INSERT INTO books(title,author,isbn,category,publisher,year,description) VALUES(?,?,?,?,?,?,?)", a[0], a[1], a[2], a[3], a[4], Integer.parseInt(a[5]), a[6]);
-            });
-            button("Kitap güncelle", () -> {
-                var a = ask("Kitap ID", "Başlık", "Yazar", "ISBN", "Kategori", "Yayınevi", "Yıl", "Açıklama");
-                change("UPDATE books SET title=?,author=?,isbn=?,category=?,publisher=?,year=?,description=? WHERE id=?", a[1], a[2], a[3], a[4], a[5], Integer.parseInt(a[6]), a[7], Integer.parseInt(a[0]));
-            });
-            button("Kitap sil", () -> change("DELETE FROM books WHERE id=?", id("Kitap ID")));
-            button("Envanter", () -> show("SELECT c.*,b.title FROM copies c JOIN books b ON b.id=c.book_id"));
-            button("Kopya ekle", () -> {
-                var a = ask("Kitap ID", "Raf");
-                change("INSERT INTO copies(book_id,shelf) VALUES(?,?)", Integer.parseInt(a[0]), a[1]);
-            });
-            button("Kopya durum değiştir", () -> {
-                var a = ask("Kopya ID", "AVAILABLE / LOST / DAMAGED");
-                check(Set.of("AVAILABLE", "LOST", "DAMAGED").contains(a[1]), "Geçersiz durum");
-                change("UPDATE copies SET status=? WHERE id=? AND status IN ('AVAILABLE','LOST','DAMAGED')", a[1], Integer.parseInt(a[0]));
-            });
-            button("Ödünç ver", () -> {
-                var a = ask("Üye ID", "Kopya ID");
-                new LoanFacade(user).lend(Integer.parseInt(a[0]), Integer.parseInt(a[1]));
-                show(loanQuery);
-            });
-            button("İade al", () -> {
-                new LoanFacade(user).back(id("Ödünç ID"));
-                show(loanQuery);
-            });
-            button("Tüm ödünçler", () -> show(loanQuery));
-            button("Rezervasyonlar", () -> show("SELECT * FROM reservations ORDER BY id"));
-            button("Kopya ayır", () -> {
-                int copy = id("Kopya ID");
-                tx(c -> {
-                    int book = num(c, "SELECT book_id FROM copies WHERE id=?", copy);
-                    int r = num(c, "SELECT id FROM reservations WHERE book_id=? AND status='WAITING' ORDER BY id LIMIT 1", book);
-                    exec(c, "UPDATE copies SET status=? WHERE id=?", state((String) val(c, "SELECT status FROM copies WHERE id=?", copy)).reserve(), copy);
-                    exec(c, "UPDATE reservations SET copy_id=?,status='READY' WHERE id=?", copy, r);
-                    events.publish(c, num(c, "SELECT user_id FROM reservations WHERE id=?", r), "Rezervasyon hazır");
-                });
-                show("SELECT * FROM reservations");
-            });
-            button("Ayarlar", () -> show("SELECT * FROM settings"));
-            button("Ayar değiştir", () -> {
-                var a = ask("Azami kitap", "Süre (gün)", "Günlük ceza");
-                int m = Integer.parseInt(a[0]), d = Integer.parseInt(a[1]);
-                BigDecimal r = new BigDecimal(a[2]);
-                check(m > 0 && d > 0 && r.signum() >= 0, "Geçersiz ayar");
-                change("UPDATE settings SET max_books=?,loan_days=?,daily_rate=? WHERE id=1", m, d, r);
-            });
-        } else {
-            button("Ödünçlerim ve geçmiş", () -> show(loanQuery + " WHERE l.user_id=?", user.id));
-            button("Rezervasyonlarım", () -> show("SELECT * FROM reservations WHERE user_id=?", user.id));
-            button("Rezervasyon oluştur", () -> {
-                int b = id("Kitap ID");
-                tx(c -> {
-                    check(num(c, "SELECT COUNT(*) FROM reservations WHERE user_id=? AND book_id=? AND status IN ('WAITING','READY')", user.id, b) == 0, "Zaten rezervasyon var");
-                    exec(c, "INSERT INTO reservations(user_id,book_id) VALUES(?,?)", user.id, b);
-                });
-                show("SELECT * FROM reservations WHERE user_id=?", user.id);
-            });
-        }
-        button("Rezervasyon iptal", () -> {
-            int r = id("Rezervasyon ID");
-            tx(c -> {
-                String filter = user.staff() ? "" : " AND user_id=" + user.id;
-                String s = (String) val(c, "SELECT status FROM reservations WHERE id=?" + filter, r);
-                check(Set.of("WAITING", "READY").contains(s), "İptal edilemez");
-                if (s.equals("READY")) {
-                    int cp = num(c, "SELECT copy_id FROM reservations WHERE id=?", r);
-                    exec(c, "UPDATE copies SET status=? WHERE id=?", state((String) val(c, "SELECT status FROM copies WHERE id=?", cp)).cancel(), cp);
-                }
-                exec(c, "UPDATE reservations SET status='CANCELLED' WHERE id=?", r);
-            });
-            show("SELECT * FROM reservations" + (user.staff() ? "" : " WHERE user_id=" + user.id));
-        });
-        button("Çıkış", () -> {
-            user = null;
-            query = null;
-            params = null;
-            table.setModel(new DefaultTableModel());
-            login();
-        });
-        frame.revalidate();
-        frame.repaint();
-    }
 
     static void login() {
         frame.getContentPane().removeAll();
-        buttons = new JPanel();
-        frame.add(buttons, BorderLayout.CENTER);
-        button("Giriş yap", () -> {
-            var a = ask("Kullanıcı adı / e-posta / ID", "Şifre");
-            try (var c = DB.INSTANCE.open(); var p = ps(c, "SELECT * FROM users WHERE active=1 AND (username=? OR email=? OR CAST(id AS CHAR)=?)", a[0], a[0], a[0]); var r = p.executeQuery()) {
-                check(r.next(), "Giriş başarısız");
-                String h = r.getString("password");
-                check(MessageDigest.isEqual(h.getBytes(), hash(a[1], h.split(":")[0]).getBytes()), "Giriş başarısız");
-                user = UserFactory.create(r.getInt("id"), r.getString("role"));
+        frame.getContentPane().setLayout(new BorderLayout());
+
+        // Sol Marka ve Tanıtım Paneli
+        JPanel brandPanel = new JPanel();
+        brandPanel.setBackground(NAV);
+        brandPanel.setPreferredSize(new Dimension(420, 0));
+        brandPanel.setBorder(new EmptyBorder(42, 38, 38, 38));
+        brandPanel.setLayout(new BoxLayout(brandPanel, BoxLayout.Y_AXIS));
+
+        JPanel logoRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        logoRow.setOpaque(false);
+        logoRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel brandIcon = new JLabel("▣  ");
+        brandIcon.setForeground(new Color(148, 184, 255));
+        brandIcon.setFont(new Font("Dialog", Font.BOLD, 30));
+        JLabel brandName = new JLabel("KİTAPLIK");
+        brandName.setForeground(Color.WHITE);
+        brandName.setFont(new Font("Dialog", Font.BOLD, 21));
+        logoRow.add(brandIcon);
+        logoRow.add(brandName);
+        brandPanel.add(logoRow);
+
+        JLabel brandSub = new JLabel("Kütüphane Yönetim Sistemi");
+        brandSub.setForeground(new Color(166, 178, 199));
+        brandSub.setFont(new Font("Dialog", Font.PLAIN, 12));
+        brandSub.setBorder(new EmptyBorder(6, 0, 44, 0));
+        brandSub.setAlignmentX(Component.LEFT_ALIGNMENT);
+        brandPanel.add(brandSub);
+
+        JLabel heroTitle = new JLabel("<html><div style='width:320px; line-height:1.35'>Kütüphane süreçlerinizi tek merkezden yönetin.</div></html>");
+        heroTitle.setForeground(Color.WHITE);
+        heroTitle.setFont(new Font("Dialog", Font.BOLD, 24));
+        heroTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+        brandPanel.add(heroTitle);
+
+        JLabel heroDesc = new JLabel("<html><div style='width:325px; line-height:1.5'>Personel ve üye hesaplarınızla kataloğa erişin; ödünç, iade, rezervasyon ve gecikme işlemlerini anlık takip edin.</div></html>");
+        heroDesc.setForeground(new Color(181, 193, 214));
+        heroDesc.setFont(new Font("Dialog", Font.PLAIN, 13));
+        heroDesc.setBorder(new EmptyBorder(16, 0, 0, 0));
+        heroDesc.setAlignmentX(Component.LEFT_ALIGNMENT);
+        brandPanel.add(heroDesc);
+
+        brandPanel.add(Box.createVerticalGlue());
+
+        JPanel featureBox = new JPanel();
+        featureBox.setBackground(NAV_CARD);
+        featureBox.setBorder(new EmptyBorder(18, 18, 18, 18));
+        featureBox.setLayout(new BoxLayout(featureBox, BoxLayout.Y_AXIS));
+        featureBox.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel featureHeader = new JLabel("Öne Çıkan Modüller");
+        featureHeader.setForeground(new Color(148, 184, 255));
+        featureHeader.setFont(new Font("Dialog", Font.BOLD, 12));
+        featureHeader.setAlignmentX(Component.LEFT_ALIGNMENT);
+        featureBox.add(featureHeader);
+        featureBox.add(Box.createVerticalStrut(10));
+
+        String[] features = {
+                "✓   Canlı kitap kataloğu ve raf kopya takibi",
+                "✓   Otomatik gecikme cezası ve iade yönetimi",
+                "✓   Sıra bazlı rezervasyon ve bildirim sistemi"
+        };
+        for (String item : features) {
+            JLabel lbl = new JLabel(item);
+            lbl.setForeground(new Color(219, 226, 239));
+            lbl.setFont(new Font("Dialog", Font.PLAIN, 12));
+            lbl.setBorder(new EmptyBorder(3, 0, 3, 0));
+            lbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+            featureBox.add(lbl);
+        }
+        brandPanel.add(featureBox);
+
+        // Sağ Giriş Kartı Alanı
+        JPanel rightArea = new JPanel(new GridBagLayout());
+        rightArea.setBackground(BG);
+        rightArea.setBorder(new EmptyBorder(24, 24, 24, 24));
+
+        JPanel card = new JPanel();
+        card.setBackground(Color.WHITE);
+        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(228, 233, 242)),
+                new EmptyBorder(34, 38, 32, 38)));
+        card.setPreferredSize(new Dimension(430, 505));
+
+        JLabel eyebrow = new JLabel("GÜVENLİ OTURUM AÇMA");
+        eyebrow.setForeground(BLUE);
+        eyebrow.setFont(new Font("Dialog", Font.BOLD, 10));
+        eyebrow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(eyebrow);
+
+        JLabel title = new JLabel("Hoş Geldiniz");
+        title.setForeground(TEXT);
+        title.setFont(new Font("Dialog", Font.BOLD, 25));
+        title.setBorder(new EmptyBorder(6, 0, 4, 0));
+        title.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(title);
+
+        JLabel subtitle = new JLabel("Devam etmek için hesap bilgilerinizi girin.");
+        subtitle.setForeground(MUTED);
+        subtitle.setFont(new Font("Dialog", Font.PLAIN, 12));
+        subtitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(subtitle);
+        card.add(Box.createVerticalStrut(16));
+
+        // Kart İçi Hata / Bilgi Mesajı Alanı
+        JLabel statusBanner = new JLabel();
+        statusBanner.setOpaque(true);
+        statusBanner.setFont(new Font("Dialog", Font.PLAIN, 12));
+        statusBanner.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        statusBanner.setAlignmentX(Component.LEFT_ALIGNMENT);
+        statusBanner.setVisible(false);
+        card.add(statusBanner);
+        card.add(Box.createVerticalStrut(10));
+
+        JLabel userLabel = new JLabel("Kullanıcı adı, e-posta veya ID");
+        userLabel.setForeground(TEXT);
+        userLabel.setFont(new Font("Dialog", Font.BOLD, 12));
+        userLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(userLabel);
+        card.add(Box.createVerticalStrut(6));
+
+        JTextField userField = new JTextField();
+        styleInput(userField);
+        userField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        userField.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(userField);
+        card.add(Box.createVerticalStrut(16));
+
+        JLabel passLabel = new JLabel("Şifre");
+        passLabel.setForeground(TEXT);
+        passLabel.setFont(new Font("Dialog", Font.BOLD, 12));
+        passLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(passLabel);
+        card.add(Box.createVerticalStrut(6));
+
+        JPanel passRow = new JPanel(new BorderLayout(6, 0));
+        passRow.setOpaque(false);
+        passRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        passRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPasswordField passField = new JPasswordField();
+        styleInput(passField);
+        char defaultEcho = passField.getEchoChar();
+
+        JToggleButton togglePassBtn = new JToggleButton("Göster");
+        togglePassBtn.setFont(new Font("Dialog", Font.BOLD, 11));
+        togglePassBtn.setForeground(MUTED);
+        togglePassBtn.setBackground(new Color(248, 250, 253));
+        togglePassBtn.setFocusPainted(false);
+        togglePassBtn.setPreferredSize(new Dimension(74, 40));
+        togglePassBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        togglePassBtn.setBorder(BorderFactory.createLineBorder(BORDER_DEFAULT));
+        togglePassBtn.addActionListener(e -> {
+            if (togglePassBtn.isSelected()) {
+                passField.setEchoChar((char) 0);
+                togglePassBtn.setText("Gizle");
+            } else {
+                passField.setEchoChar(defaultEcho);
+                togglePassBtn.setText("Göster");
             }
-            dashboard();
         });
+
+        passRow.add(passField, BorderLayout.CENTER);
+        passRow.add(togglePassBtn, BorderLayout.EAST);
+        card.add(passRow);
+        card.add(Box.createVerticalStrut(24));
+
+        JButton loginBtn = new JButton("Giriş Yap  →");
+        loginBtn.setForeground(Color.WHITE);
+        loginBtn.setBackground(BLUE);
+        loginBtn.setFont(new Font("Dialog", Font.BOLD, 13));
+        loginBtn.setFocusPainted(false);
+        loginBtn.setBorder(new EmptyBorder(12, 16, 12, 16));
+        loginBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        loginBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        loginBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        loginBtn.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override
+            public void mouseEntered(java.awt.event.MouseEvent e) {
+                loginBtn.setBackground(BLUE_DARK);
+            }
+
+            @Override
+            public void mouseExited(java.awt.event.MouseEvent e) {
+                loginBtn.setBackground(BLUE);
+            }
+        });
+        card.add(loginBtn);
+        card.add(Box.createVerticalStrut(18));
+
+        JSeparator sep = new JSeparator();
+        sep.setForeground(new Color(235, 239, 246));
+        sep.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
+        sep.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.add(sep);
+        card.add(Box.createVerticalStrut(14));
+
+        JPanel registerRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0));
+        registerRow.setOpaque(false);
+        registerRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
+        registerRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel noAccountLbl = new JLabel("Henüz üye hesabınız yok mu?");
+        noAccountLbl.setForeground(MUTED);
+        noAccountLbl.setFont(new Font("Dialog", Font.PLAIN, 12));
+
+        JButton registerBtn = new JButton("Yeni Üye Kaydı");
+        registerBtn.setForeground(BLUE);
+        registerBtn.setBackground(Color.WHITE);
+        registerBtn.setFont(new Font("Dialog", Font.BOLD, 12));
+        registerBtn.setFocusPainted(false);
+        registerBtn.setBorder(new EmptyBorder(4, 6, 4, 6));
+        registerBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        registerRow.add(noAccountLbl);
+        registerRow.add(registerBtn);
+        card.add(registerRow);
+
+        Runnable doLogin = () -> {
+            String identifier = userField.getText().trim();
+            String password = new String(passField.getPassword()).trim();
+
+            if (identifier.isEmpty() || password.isEmpty()) {
+                showBanner(statusBanner, "Lütfen kullanıcı adı ve şifre alanlarını doldurun.", true);
+                return;
+            }
+
+            try (var c = DB.INSTANCE.open();
+                 var p = ps(c, "SELECT * FROM users WHERE active=1 AND (username=? OR email=? OR CAST(id AS CHAR)=?)",
+                         identifier, identifier, identifier);
+                 var r = p.executeQuery()) {
+
+                check(r.next(), "Kullanıcı adı veya şifre hatalı ya da hesap pasif.");
+                String h = r.getString("password");
+                check(MessageDigest.isEqual(h.getBytes(), hash(password, h.split(":")[0]).getBytes()),
+                        "Kullanıcı adı veya şifre hatalı.");
+                user = UserFactory.create(r.getInt("id"), r.getString("role"));
+            } catch (Exception ex) {
+                showBanner(statusBanner, ex.getMessage(), true);
+                passField.setText("");
+                passField.requestFocusInWindow();
+                return;
+            }
+
+            frame.dispose();
+            new LibraryDashboard(new JdbcLibraryGateway()).setVisible(true);
+        };
+
+        loginBtn.addActionListener(e -> doLogin.run());
+        userField.addActionListener(e -> passField.requestFocusInWindow());
+        passField.addActionListener(e -> doLogin.run());
+        registerBtn.addActionListener(e -> showSelfRegisterDialog(userField, passField, statusBanner));
+
+        rightArea.add(card);
+        frame.add(brandPanel, BorderLayout.WEST);
+        frame.add(rightArea, BorderLayout.CENTER);
         frame.revalidate();
         frame.repaint();
+
+        SwingUtilities.invokeLater(userField::requestFocusInWindow);
+    }
+
+    private static void showSelfRegisterDialog(JTextField userField, JPasswordField passField, JLabel statusBanner) {
+        JTextField username = new JTextField();
+        JTextField name = new JTextField();
+        JTextField email = new JTextField();
+        JTextField phone = new JTextField();
+        JPasswordField password = new JPasswordField();
+
+        JPanel form = new JPanel(new GridLayout(0, 2, 8, 8));
+        form.setPreferredSize(new Dimension(360, 175));
+        form.add(new JLabel("Kullanıcı adı:"));
+        form.add(username);
+        form.add(new JLabel("Ad soyad:"));
+        form.add(name);
+        form.add(new JLabel("E-posta:"));
+        form.add(email);
+        form.add(new JLabel("Telefon (isteğe bağlı):"));
+        form.add(phone);
+        form.add(new JLabel("Şifre (en az 4 karakter):"));
+        form.add(password);
+
+        Object[] options = {"Üyeliği Tamamla", "Vazgeç"};
+        int result = JOptionPane.showOptionDialog(
+                frame,
+                form,
+                "Yeni Üye Kaydı",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE,
+                null,
+                options,
+                options[0]);
+
+        if (result != 0) return;
+
+        String u = username.getText().trim();
+        String n = name.getText().trim();
+        String em = email.getText().trim();
+        String ph = phone.getText().trim();
+        String pw = new String(password.getPassword()).trim();
+
+        if (u.isEmpty() || n.isEmpty() || em.isEmpty() || pw.length() < 4) {
+            JOptionPane.showMessageDialog(frame,
+                    "Kullanıcı adı, ad soyad, e-posta ve en az 4 karakterli şifre zorunludur.",
+                    "Eksik Bilgi", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        try {
+            String hashed = hash(pw);
+            tx(c -> exec(c,
+                    "INSERT INTO users(username, name, email, phone, password, role, active) VALUES(?, ?, ?, ?, ?, 'MEMBER', TRUE)",
+                    u, n, em, ph.isEmpty() ? null : ph, hashed));
+            userField.setText(u);
+            passField.setText("");
+            showBanner(statusBanner, "Üye kaydınız oluşturuldu. Şifrenizi girerek oturum açabilirsiniz.", false);
+            passField.requestFocusInWindow();
+        } catch (SQLIntegrityConstraintViolationException dup) {
+            JOptionPane.showMessageDialog(frame,
+                    "Bu kullanıcı adı veya e-posta adresi zaten kayıtlı.",
+                    "Kayıt Hatası", JOptionPane.ERROR_MESSAGE);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(frame,
+                    "Kayıt oluşturulamadı: " + ex.getMessage(),
+                    "Kayıt Hatası", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private static void styleInput(JTextField field) {
+        field.setFont(new Font("Dialog", Font.PLAIN, 13));
+        field.setForeground(TEXT);
+        Border normal = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_DEFAULT),
+                new EmptyBorder(0, 12, 0, 12));
+        Border focused = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BLUE, 2),
+                new EmptyBorder(0, 11, 0, 11));
+        field.setBorder(normal);
+        field.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusGained(FocusEvent e) {
+                field.setBorder(focused);
+            }
+
+            @Override
+            public void focusLost(FocusEvent e) {
+                field.setBorder(normal);
+            }
+        });
+    }
+
+    private static void showBanner(JLabel banner, String message, boolean isError) {
+        banner.setText("<html><div style='width:315px'>" + message + "</div></html>");
+        if (isError) {
+            banner.setBackground(new Color(253, 237, 239));
+            banner.setForeground(new Color(180, 45, 58));
+            banner.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(245, 206, 211)),
+                    new EmptyBorder(8, 10, 8, 10)));
+        } else {
+            banner.setBackground(new Color(225, 245, 236));
+            banner.setForeground(new Color(24, 112, 76));
+            banner.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(187, 230, 211)),
+                    new EmptyBorder(8, 10, 8, 10)));
+        }
+        banner.setVisible(true);
     }
 
     public static void main(String[] args) throws Exception {
@@ -314,9 +483,10 @@ public class Main {
             return;
         }
         SwingUtilities.invokeLater(() -> {
-            frame = new JFrame("Kütüphane Yönetim Sistemi");
+            frame = new JFrame("Kitaplık | Kütüphane Yönetim Sistemi");
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            frame.setSize(1100, 700);
+            frame.setMinimumSize(new Dimension(960, 620));
+            frame.setSize(1080, 660);
             frame.setLocationRelativeTo(null);
             login();
             frame.setVisible(true);
